@@ -39,7 +39,7 @@ b.A{color:var(--a)}b.B{color:var(--b)}
 (async()=>{
 const $=id=>document.getElementById(id), view=$('view'), err=$('err');
 let me=Math.random().toString(36).slice(2);
-try{me=localStorage.getItem('me')||me;localStorage.setItem('me',me)}catch(e){}
+try{me=sessionStorage.getItem('me')||me;sessionStorage.setItem('me',me)}catch(e){}
 let game=null, input='', setting=false, waiting=false, busy=false, client, topic;
 
 const el=(tag,text,cls)=>{const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e};
