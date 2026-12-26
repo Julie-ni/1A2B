@@ -33,6 +33,7 @@ b.A{color:var(--a)}b.B{color:var(--b)}
 <main>
 <h1>1A2B 雙人對戰</h1>
 <div id="view"><p>連線中…</p></div>
+<p id="status"></p>
 <p id="err" role="alert"></p>
 </main>
 <script>
@@ -122,24 +123,22 @@ function render(){
 }
 
 if(!window.mqtt){view.textContent='載入失敗，請重新整理網頁。';return}
-let room=location.hash.slice(1);
-if(!/^[a-z0-9]{12,}$/.test(room)){
-  room=Array.from(crypto.getRandomValues(new Uint8Array(12)),n=>(n%36).toString(36)).join('');
-  location.replace('#'+room);
-}
-topic='game1a2b/'+room;
-window.onhashchange=()=>location.reload();
+topic='game1a2b/53d9599b1de4e3e8';
+const status=t=>$('status').textContent=t+'（房間 53d9）';
+status('連線中…');
 const num=v=>typeof v==='string'&&/^\d{4}$/.test(v);
 let ready=false;
 client=mqtt.connect('wss://broker.emqx.io:8084/mqtt');
-client.on('connect',()=>{err.textContent='';client.subscribe(topic,{qos:1},()=>setTimeout(()=>{ready=true;render()},1000))});
+client.on('connect',()=>{err.textContent='';client.subscribe(topic,{qos:1},(e,g)=>{
+  if(e||(g&&g[0]&&g[0].qos===128)){status('訂閱失敗，請重新整理');return}
+  status('🟢 已連線');setTimeout(()=>{ready=true;render()},1000)})});
 client.on('message',(t,msg)=>{
   let next;try{next=JSON.parse(msg)}catch(e){return}
   if(!next||!num(next.secret)||!Array.isArray(next.guesses)||!next.guesses.every(num))return;
   if(!game||next.id!==game.id){waiting=false;setting=false;input='';err.textContent=''}
   game=next;ready=true;render();
 });
-client.on('offline',()=>{err.textContent='連線中斷，正在重新連線…'});
+client.on('offline',()=>{status('🔴 未連線');err.textContent='連線中斷，正在重新連線…'});
 })();
 </script>
 </body>
