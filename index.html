@@ -124,21 +124,28 @@ function render(){
 
 if(!window.mqtt){view.textContent='載入失敗，請重新整理網頁。';return}
 topic='game1a2b/53d9599b1de4e3e8';
-const status=t=>$('status').textContent=t+'（房間 53d9）';
-status('連線中…');
+let seen=0;
+const status=()=>$('status').textContent=client&&client.connected&&Date.now()-seen<8000?'🟢 已連線':'🔴 未連線';
+const beat=()=>{if(client&&client.connected)client.publish(topic+'/p',me)};
+status();
+setInterval(()=>{beat();status()},2000);
 const num=v=>typeof v==='string'&&/^\d{4}$/.test(v);
 let ready=false;
 client=mqtt.connect('wss://broker.emqx.io:8084/mqtt');
-client.on('connect',()=>{err.textContent='';client.subscribe(topic,{qos:1},(e,g)=>{
-  if(e||(g&&g[0]&&g[0].qos===128)){status('訂閱失敗，請重新整理');return}
-  status('🟢 已連線');setTimeout(()=>{ready=true;render()},1000)})});
+client.on('connect',()=>{err.textContent='';client.subscribe(topic+'/p',()=>beat());client.subscribe(topic,{qos:1},(e,g)=>{
+  if(e||(g&&g[0]&&g[0].qos===128)){err.textContent='訂閱失敗，請重新整理';return}
+  setTimeout(()=>{ready=true;render()},1000)})});
 client.on('message',(t,msg)=>{
+  if(t===topic+'/p'){
+    if(String(msg)!==me){if(Date.now()-seen>=8000)beat();seen=Date.now();status()}
+    return;
+  }
   let next;try{next=JSON.parse(msg)}catch(e){return}
   if(!next||!num(next.secret)||!Array.isArray(next.guesses)||!next.guesses.every(num))return;
   if(!game||next.id!==game.id){waiting=false;setting=false;input='';err.textContent=''}
   game=next;ready=true;render();
 });
-client.on('offline',()=>{status('🔴 未連線');err.textContent='連線中斷，正在重新連線…'});
+client.on('offline',()=>{seen=0;status();err.textContent='連線中斷，正在重新連線…'});
 })();
 </script>
 </body>
