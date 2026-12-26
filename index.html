@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>1A2B 雙人對戰</title>
+<script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js"></script>
+<style>
+:root{--bg:#eef2f7;--card:#fff;--ink:#17233c;--mute:#5d6a82;--line:#c9d3e3;--a:#1f5fd0;--b:#b86e00;box-sizing:border-box;color-scheme:light;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#101a2e;--card:#1a2742;--ink:#e8eefb;--mute:#9dabc6;--line:#34456b;--a:#7aa9ff;--b:#ffb84d;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#101a2e;--card:#1a2742;--ink:#e8eefb;--mute:#9dabc6;--line:#34456b;--a:#7aa9ff;--b:#ffb84d;color-scheme:dark}
+*{box-sizing:inherit}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.6 system-ui,"Noto Sans TC",sans-serif}
+main{max-width:26rem;margin:0 auto;padding:1rem}
+h1{font-size:1.5rem;margin:.2rem 0 .8rem}
+p{margin:.5rem 0;color:var(--mute)}
+button{font:inherit;min-height:3.2rem;border:1px solid var(--line);border-radius:.6rem;background:var(--card);color:var(--ink);touch-action:manipulation}
+button:disabled{opacity:.3}
+button.go{background:var(--a);border-color:var(--a);color:var(--bg);font-weight:700}
+.wide{width:100%;margin-top:.6rem}
+.slots,.pad{display:grid;gap:.5rem}
+.slots{grid-template-columns:repeat(4,1fr);margin:.8rem 0}
+.slots div{border-bottom:4px solid var(--a);text-align:center;font-size:2.2rem;font-weight:700;min-height:3.6rem}
+.pad{grid-template-columns:repeat(3,1fr)}
+ol{list-style:none;padding:0;margin:1rem 0}
+li{display:flex;justify-content:space-between;padding:.5rem .8rem;background:var(--card);border-bottom:1px solid var(--line);font-size:1.25rem;font-variant-numeric:tabular-nums}
+li span:nth-child(2){letter-spacing:.3em;font-weight:700}
+b.A{color:var(--a)}b.B{color:var(--b)}
+#err{color:var(--b)}
+</style>
+</head>
+<body>
+<main>
+<h1>1A2B 雙人對戰</h1>
+<div id="view"><p>連線中…</p></div>
+<p id="err" role="alert"></p>
+</main>
+<script>
+(async()=>{
+const $=id=>document.getElementById(id), view=$('view'), err=$('err');
+let me=Math.random().toString(36).slice(2);
+try{me=localStorage.getItem('me')||me;localStorage.setItem('me',me)}catch(e){}
+let game=null, input='', setting=false, waiting=false, busy=false, client, topic;
+
+const el=(tag,text,cls)=>{const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e};
+const btn=(text,fn,cls)=>{const e=el('button',text,cls);e.onclick=fn;return e};
+const add=(...n)=>view.append(...n);
+
+async function save(data){
+  if(busy)return false;
+  busy=true;err.textContent='';
+  try{
+    if(!client.connected)throw 0;
+    await client.publishAsync(topic,JSON.stringify(data),{qos:1,retain:true});game=data;return true}
+  catch(e){err.textContent='沒有送出成功。請確認網路後再試一次。';return false}
+  finally{busy=false;render()}
+}
+const score=(g,s)=>{let a=0,b=0;[...g].forEach((d,i)=>{if(s[i]===d)a++;else if(s.includes(d))b++});return[a,b]};
+
+function keypad(label,submit){
+  const slots=el('div',null,'slots');
+  for(let i=0;i<4;i++)slots.append(el('div',input[i]||''));
+  const pad=el('div',null,'pad');
+  for(const k of '123456789'){
+    const x=btn(k,()=>{input+=k;render()});x.disabled=input.length>3||input.includes(k);pad.append(x);
+  }
+  const zero=btn('0',()=>{input+='0';render()});zero.disabled=input.length>3||input.includes('0');
+  const ok=btn(label,()=>submit(input),'go');ok.disabled=input.length<4||busy;
+  pad.append(btn('刪除',()=>{input=input.slice(0,-1);render()}),zero,ok);
+  add(slots,pad);
+}
+function history(){
+  const list=el('ol');
+  [...game.guesses].map((g,i)=>[g,i]).reverse().forEach(([g,i])=>{
+    const [a,b]=score(g,game.secret), li=el('li'), r=el('span');
+    r.append(el('b',a+'A','A'),el('b',b+'B','B'));
+    li.append(el('span','第'+(i+1)+'次'),el('span',g),r);list.append(li);
+  });
+  add(list);
+}
+function choose(){
+  add(btn('我出題',()=>{setting=true;waiting=false;input='';render()},'go wide'),
+      btn('對方出題',()=>{waiting=true;render()},'wide'));
+}
+function render(){
+  view.textContent='';
+  const done=game&&game.guesses.includes(game.secret);
+  if(setting){
+    add(el('p','輸入 4 個不重複的數字當題目，別讓對方看到。'));
+    keypad('出題',async v=>{
+      if(await save({id:Date.now(),setter:me,secret:v,guesses:[]})){setting=false;input='';render()}
+    });
+    add(btn('取消',()=>{setting=false;input='';render()},'wide'));
+    return;
+  }
+  if(!game){
+    add(el('p',waiting?'等待對方出題，題目出好後這裡會自動更新。':'這一局誰出題？'));choose();return;
+  }
+  const mine=game.setter===me;
+  if(done){
+    add(el('p',(mine?'對方':'你')+'猜了 '+game.guesses.length+' 次，答對了！答案是 '+game.secret+'。'));
+    if(waiting)add(el('p','等待對方出下一題…'));
+    choose();history();return;
+  }
+  if(mine){
+    add(el('p','你的題目是 '+game.secret+'。對方正在猜，目前猜了 '+game.guesses.length+' 次。'));
+  }else{
+    add(el('p','對方出好題目了，換你猜！'));
+    keypad('猜',async v=>{
+      if(game.guesses.includes(v)){err.textContent=v+' 已經猜過了。';return}
+      const id=game.id;input='';
+      if(!await save({...game,guesses:[...game.guesses,v]})&&game.id===id){input=v;render()}
+    });
+  }
+  history();
+  let sure=false;
+  const quit=btn('放棄這一局',()=>{
+    if(!sure){sure=true;quit.textContent='再按一次確定放棄';return}
+    setting=true;input='';render();
+  },'wide');
+  add(quit);
+}
+
+if(!window.mqtt){view.textContent='載入失敗，請重新整理網頁。';return}
+let room=location.hash.slice(1);
+if(!/^[a-z0-9]{12,}$/.test(room)){
+  room=Array.from(crypto.getRandomValues(new Uint8Array(12)),n=>(n%36).toString(36)).join('');
+  location.replace('#'+room);
+}
+topic='game1a2b/'+room;
+window.onhashchange=()=>location.reload();
+const num=v=>typeof v==='string'&&/^\d{4}$/.test(v);
+let ready=false;
+client=mqtt.connect('wss://broker.emqx.io:8084/mqtt');
+client.on('connect',()=>{err.textContent='';client.subscribe(topic,{qos:1},()=>setTimeout(()=>{ready=true;render()},1000))});
+client.on('message',(t,msg)=>{
+  let next;try{next=JSON.parse(msg)}catch(e){return}
+  if(!next||!num(next.secret)||!Array.isArray(next.guesses)||!next.guesses.every(num))return;
+  if(!game||next.id!==game.id){waiting=false;setting=false;input='';err.textContent=''}
+  game=next;ready=true;render();
+});
+client.on('offline',()=>{err.textContent='連線中斷，正在重新連線…'});
+})();
+</script>
+</body>
+</html>
