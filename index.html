@@ -37,115 +37,138 @@ b.A{color:var(--a)}b.B{color:var(--b)}
 <p id="err" role="alert"></p>
 </main>
 <script>
-(async()=>{
+(()=>{
 const $=id=>document.getElementById(id), view=$('view'), err=$('err');
 let me=Math.random().toString(36).slice(2);
 try{me=sessionStorage.getItem('me')||me;sessionStorage.setItem('me',me)}catch(e){}
-let game=null, input='', setting=false, waiting=false, busy=false, client, topic;
+const topic='game1a2b/53d9599b1de4e3e8/v2', seats={A:null,B:null}, seen={};
+let client, input='', ready=false, busy=false, sure=false, last='', shown=1, sig='';
 
 const el=(tag,text,cls)=>{const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e};
 const btn=(text,fn,cls)=>{const e=el('button',text,cls);e.onclick=fn;return e};
 const add=(...n)=>view.append(...n);
+const num=v=>typeof v==='string'&&/^\d{4}$/.test(v);
+const online=id=>Date.now()-(seen[id]||0)<8000;
+const mySeat=()=>['A','B'].find(k=>seats[k]&&seats[k].id===me);
+const round=()=>Math.max(1,seats.A?seats.A.r:1,seats.B?seats.B.r:1);
+const cur=k=>seats[k]&&seats[k].r===round()?seats[k]:{secret:null,guesses:[]};
+const score=(g,s)=>{let a=0,b=0;[...g].forEach((d,i)=>{if(s[i]===d)a++;else if(s.includes(d))b++});return[a,b]};
+const taken=k=>!!seats[k]&&seats[k].id!==me&&online(seats[k].id);
 
-async function save(data){
+function status(){
+  const m=mySeat(), o=m&&seats[m==='A'?'B':'A'];
+  $('status').textContent=client&&client.connected&&o&&online(o.id)?'🟢 已連線':'🔴 未連線';
+  const now=''+taken('A')+taken('B');
+  if(now!==sig){sig=now;if(!m)render()}
+}
+const beat=()=>{if(client&&client.connected)client.publish(topic+'/p',me)};
+
+async function put(k,data){
   if(busy)return false;
   busy=true;err.textContent='';
   try{
     if(!client.connected)throw 0;
-    await client.publishAsync(topic,JSON.stringify(data),{qos:1,retain:true});game=data;return true}
-  catch(e){err.textContent='沒有送出成功。請確認網路後再試一次。';return false}
+    await client.publishAsync(topic+'/'+k,JSON.stringify(data),{qos:1,retain:true});
+    seats[k]=data;return true;
+  }catch(e){err.textContent='沒有送出成功，請確認網路後再試一次。';return false}
   finally{busy=false;render()}
 }
-const score=(g,s)=>{let a=0,b=0;[...g].forEach((d,i)=>{if(s[i]===d)a++;else if(s.includes(d))b++});return[a,b]};
-
 function keypad(label,submit){
   const slots=el('div',null,'slots');
   for(let i=0;i<4;i++)slots.append(el('div',input[i]||''));
   const pad=el('div',null,'pad');
-  for(const k of '123456789'){
-    const x=btn(k,()=>{input+=k;render()});x.disabled=input.length>3||input.includes(k);pad.append(x);
-  }
-  const zero=btn('0',()=>{input+='0';render()});zero.disabled=input.length>3||input.includes('0');
+  const key=k=>{const x=btn(k,()=>{input+=k;render()});x.disabled=input.length>3||input.includes(k);return x};
+  for(const k of '123456789')pad.append(key(k));
   const ok=btn(label,()=>submit(input),'go');ok.disabled=input.length<4||busy;
-  pad.append(btn('刪除',()=>{input=input.slice(0,-1);render()}),zero,ok);
+  pad.append(btn('刪除',()=>{input=input.slice(0,-1);render()}),key('0'),ok);
   add(slots,pad);
 }
-function history(){
+function history(title,guesses,secret){
+  add(el('p',title+'：猜了 '+guesses.length+' 次'));
   const list=el('ol');
-  [...game.guesses].map((g,i)=>[g,i]).reverse().forEach(([g,i])=>{
-    const [a,b]=score(g,game.secret), li=el('li'), r=el('span');
+  guesses.map((g,i)=>[g,i]).reverse().forEach(([g,i])=>{
+    const [a,b]=score(g,secret), li=el('li'), r=el('span');
     r.append(el('b',a+'A','A'),el('b',b+'B','B'));
     li.append(el('span','第'+(i+1)+'次'),el('span',g),r);list.append(li);
   });
   add(list);
 }
-function choose(){
-  add(btn('我出題',()=>{setting=true;waiting=false;input='';render()},'go wide'),
-      btn('對方出題',()=>{waiting=true;render()},'wide'));
+function restart(label,cls){
+  const x=btn(sure?'再按一次確定':label,()=>{
+    if(cls==='wide'&&!sure){sure=true;render();return}
+    put(mySeat(),{id:me,r:round()+1,secret:null,guesses:[]});
+  },cls);
+  add(x);
 }
 function render(){
   view.textContent='';
-  const done=game&&game.guesses.includes(game.secret);
-  if(setting){
-    add(el('p','輸入 4 個不重複的數字當題目，別讓對方看到。'));
-    keypad('出題',async v=>{
-      if(await save({id:Date.now(),setter:me,secret:v,guesses:[]})){setting=false;input='';render()}
-    });
-    add(btn('取消',()=>{setting=false;input='';render()},'wide'));
+  if(!ready){add(el('p','連線中…'));return}
+  if(round()!==shown){shown=round();input='';sure=false;err.textContent=''}
+  const m=mySeat();
+  if(!m){
+    add(el('p',taken('A')&&taken('B')?'兩個位子都有人了。':'請選擇你的身分，兩人要選不同的。'));
+    for(const k of ['A','B']){
+      const x=btn('我是玩家 '+k+(k==='A'?'（先猜）':'（後猜）'),()=>{
+        input='';
+        put(k,{...(seats[k]||{r:round(),secret:null,guesses:[]}),id:me}).then(beat);
+      },'wide');
+      x.disabled=taken(k);add(x);
+    }
     return;
   }
-  if(!game){
-    add(el('p',waiting?'等待對方出題，題目出好後這裡會自動更新。':'這一局誰出題？'));choose();return;
+  const o=m==='A'?'B':'A', my=cur(m), op=cur(o), a=cur('A'), b=cur('B');
+  add(el('p','你是玩家 '+m));
+  if(!my.secret){
+    if(last)add(el('p',last));
+    add(el('p','輸入 4 個不重複的數字當你的題目，別讓對方看到。'));
+    keypad('出題',async v=>{if(await put(m,{id:me,r:round(),secret:v,guesses:[]})){input='';render()}});
+    return;
   }
-  const mine=game.setter===me;
-  if(done){
-    add(el('p',(mine?'對方':'你')+'猜了 '+game.guesses.length+' 次，答對了！答案是 '+game.secret+'。'));
-    if(waiting)add(el('p','等待對方出下一題…'));
-    choose();history();return;
-  }
-  if(mine){
-    add(el('p','你的題目是 '+game.secret+'。對方正在猜，目前猜了 '+game.guesses.length+' 次。'));
-  }else{
-    add(el('p','對方出好題目了，換你猜！'));
+  add(el('p','你的題目是 '+my.secret));
+  if(!op.secret){add(el('p','等待玩家 '+o+' 出題…'));restart('重新開始','wide');return}
+  const ah=a.guesses.includes(b.secret), bh=b.guesses.includes(a.secret);
+  const win=bh?(ah?'平手':'B'):ah&&b.guesses.length>=a.guesses.length?'A':null;
+  const turn=a.guesses.length<=b.guesses.length?'A':'B';
+  if(win){
+    const n=a.guesses.length, tie=win==='平手';
+    last=tie?'上一局：兩人都在第 '+n+' 次猜中，平手。':'上一局：玩家 '+win+' 猜了 '+cur(win).guesses.length+' 次獲勝。';
+    add(el('p',(tie?'平手！兩人都用 '+n+' 次猜中。':(win===m?'你贏了！':'對方贏了。')+'玩家 '+win+' 用 '+cur(win).guesses.length+' 次猜中。')+'對方的題目是 '+op.secret+'。'));
+    restart('再玩一局','go wide');
+  }else if(turn===m){
+    add(el('p',ah?'玩家 A 已經猜中，這是你的最後一次機會！':'輪到你猜！'));
     keypad('猜',async v=>{
-      if(game.guesses.includes(v)){err.textContent=v+' 已經猜過了。';return}
-      const id=game.id;input='';
-      if(!await save({...game,guesses:[...game.guesses,v]})&&game.id===id){input=v;render()}
+      if(my.guesses.includes(v)){err.textContent=v+' 已經猜過了。';return}
+      input='';
+      if(!await put(m,{...my,guesses:[...my.guesses,v]})){input=v;render()}
     });
-  }
-  history();
-  let sure=false;
-  const quit=btn('放棄這一局',()=>{
-    if(!sure){sure=true;quit.textContent='再按一次確定放棄';return}
-    setting=true;input='';render();
-  },'wide');
-  add(quit);
+  }else add(el('p',ah?'你猜中了！等待玩家 B 的最後一次機會…':'等待玩家 '+o+' 猜…'));
+  history('你（玩家 '+m+'）',my.guesses,op.secret);
+  history('對方（玩家 '+o+'）',op.guesses,my.secret);
+  if(!win)restart('重新開始','wide');
 }
 
+render();status();
 if(!window.mqtt){view.textContent='載入失敗，請重新整理網頁。';return}
-topic='game1a2b/53d9599b1de4e3e8';
-let seen=0;
-const status=()=>$('status').textContent=client&&client.connected&&Date.now()-seen<8000?'🟢 已連線':'🔴 未連線';
-const beat=()=>{if(client&&client.connected)client.publish(topic+'/p',me)};
-status();
-setInterval(()=>{beat();status()},2000);
-const num=v=>typeof v==='string'&&/^\d{4}$/.test(v);
-let ready=false;
 client=mqtt.connect('wss://broker.emqx.io:8084/mqtt');
-client.on('connect',()=>{err.textContent='';client.subscribe(topic+'/p',()=>beat());client.subscribe(topic,{qos:1},(e,g)=>{
-  if(e||(g&&g[0]&&g[0].qos===128)){err.textContent='訂閱失敗，請重新整理';return}
-  setTimeout(()=>{ready=true;render()},1000)})});
+client.on('connect',()=>{
+  err.textContent='';
+  client.subscribe([topic+'/p',topic+'/A',topic+'/B'],{qos:1},e=>{
+    if(e){err.textContent='訂閱失敗，請重新整理。';return}
+    beat();setTimeout(()=>{ready=true;render();status()},3000);
+  });
+});
 client.on('message',(t,msg)=>{
   if(t===topic+'/p'){
-    if(String(msg)!==me){if(Date.now()-seen>=8000)beat();seen=Date.now();status()}
+    const id=String(msg);
+    if(id!==me){const fresh=!online(id);seen[id]=Date.now();if(fresh){beat();status()}}
     return;
   }
-  let next;try{next=JSON.parse(msg)}catch(e){return}
-  if(!next||!num(next.secret)||!Array.isArray(next.guesses)||!next.guesses.every(num))return;
-  if(!game||next.id!==game.id){waiting=false;setting=false;input='';err.textContent=''}
-  game=next;ready=true;render();
+  const k=t.slice(-1);let d;try{d=JSON.parse(msg)}catch(e){return}
+  if(!d||typeof d.id!=='string'||!Number.isInteger(d.r)||!(d.secret===null||num(d.secret))||!Array.isArray(d.guesses)||!d.guesses.every(num))return;
+  seats[k]=d;if(ready){render();status()}
 });
-client.on('offline',()=>{seen=0;status();err.textContent='連線中斷，正在重新連線…'});
+client.on('offline',()=>{err.textContent='連線中斷，正在重新連線…';status()});
+setInterval(()=>{beat();status()},2000);
 })();
 </script>
 </body>
